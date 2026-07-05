@@ -1,7 +1,8 @@
 use std::f32::consts::PI;
 
-use eframe::egui::{self, Painter, TextureOptions};
-use epaint::{Color32, FontId, Pos2, Stroke, Vec2};
+use eframe::egui::{
+    self, Color32, FontId, Painter, Pos2, SidePanel, Stroke, TextureOptions, Ui, Vec2,
+};
 
 fn main() -> eframe::Result {
     env_logger::init(); // Log to stderr (if you run with `RUST_LOG=debug`).
@@ -89,8 +90,8 @@ struct MyApp {
     sel_point: Option<DragPoint>,
     yaw: f32,
     pitch: f32,
-    translate: Vec2,
-    zoom: f32,
+    cam1: Cam,
+    cam2: Cam,
     wireframe: bool,
     next_click_action: Action,
 }
@@ -145,8 +146,14 @@ impl Default for MyApp {
 
             sel_point: None,
             boat,
-            translate: Vec2::new(0.0, 0.0),
-            zoom: 2.0,
+            cam1: Cam {
+                translate: Vec2::new(0.0, 0.0),
+                zoom: 2.0,
+            },
+            cam2: Cam {
+                translate: Vec2::new(0.0, 0.0),
+                zoom: 2.0,
+            },
             wireframe: true,
             next_click_action: Action::None,
         }
@@ -157,6 +164,42 @@ enum Shape {
     Line((Pos2, Pos2)),
     ThinLine((Pos2, Pos2)),
     Point(Pos2),
+    Text(String, Pos2),
+}
+
+fn draw_line_point(pos: (Pos2, Pos2), painter: &Painter, cam: &Cam) {
+    draw_line(pos, painter, cam);
+    draw_point(pos.0, painter, cam);
+    draw_point(pos.1, painter, cam);
+}
+
+fn draw_line(pos: (Pos2, Pos2), painter: &Painter, cam: &Cam) {
+    painter.line_segment(
+        [
+            pos.0 * cam.zoom + cam.translate,
+            pos.1 * cam.zoom + cam.translate,
+        ],
+        Stroke::new(2.0, Color32::from_rgb(217, 207, 138)),
+    );
+}
+
+fn draw_line_thin(pos: (Pos2, Pos2), painter: &Painter, cam: &Cam) {
+    painter.line_segment(
+        [
+            pos.0 * cam.zoom + cam.translate,
+            pos.1 * cam.zoom + cam.translate,
+        ],
+        Stroke::new(1.0, Color32::from_rgb(142, 184, 200)),
+    );
+}
+
+fn draw_point(pos: Pos2, painter: &Painter, cam: &Cam) {
+    painter.circle(
+        pos * cam.zoom + cam.translate,
+        3.0,
+        Color32::from_rgb(217, 207, 138),
+        Stroke::NONE,
+    );
 }
 
 fn line(pos: (Pos2, Pos2), shapes: &mut Vec<Shape>) {
@@ -176,34 +219,10 @@ fn line_point(pos: (Pos2, Pos2), shapes: &mut Vec<Shape>) {
     point(pos.0, shapes);
     point(pos.1, shapes);
 }
-// fn line_point(pos: (Pos2, Pos2), painter: &Painter) {
-//     line(pos, painter);
-//     point(pos.0, painter);
-//     point(pos.1, painter);
-// }
-
-// fn line(pos: (Pos2, Pos2), painter: &Painter) {
-//     painter.line_segment(
-//         [pos.0, pos.1],
-//         Stroke::new(2.0, Color32::from_rgb(217, 207, 138)),
-//     );
-// }
-
-// fn line_thin(pos: (Pos2, Pos2), painter: &Painter) {
-//     painter.line_segment(
-//         [pos.0, pos.1],
-//         Stroke::new(1.0, Color32::from_rgb(142, 184, 200)),
-//     );
-// }
-
-// fn point(pos: Pos2, painter: &Painter) {
-//     painter.circle(pos, 3.0, Color32::from_rgb(217, 207, 138), Stroke::NONE);
-// }
 
 #[derive(Copy, Clone)]
 struct DragPoint {
     pos: Pos2,
-    rad: f32,
     transform: (Vec2, Vec2),
     original: (f32, f32),
     target: DragTarget,
@@ -374,6 +393,12 @@ fn lerp(points: &[Pos3], coarse: f32, fine: f32) -> Pos3 {
     return p0 + (p1 - p0) * fine;
 }
 
+#[derive(Copy, Clone, PartialEq)]
+struct Cam {
+    translate: Vec2,
+    zoom: f32,
+}
+
 impl MyApp {
     fn interp(&self, t: f32, h: f32) -> Option<f32> {
         // let n = self.boat.stations.len();
@@ -398,7 +423,90 @@ impl MyApp {
 
         // let first_point_idx = points.iter().position(|p| p.is_some())?;
     }
+
+    fn draw_images(&mut self, ui: &mut Ui, ctx: &egui::Context, cam: Cam) {
+        for (i, image) in self.boat.images.iter_mut().enumerate() {
+            let img_min = Vec2::from(image.origin);
+            let img = egui::Image::new(format!("file://{}", image.path));
+
+            // this is horrible
+            if let Ok(a) = img.source(ctx).load(
+                ctx,
+                TextureOptions::LINEAR,
+                egui::SizeHint::Scale(1.0.into()),
+            ) {
+                let size = a.size();
+                if let Some(size) = size {
+                    image.aspect = size.x / size.y;
+                }
+            }
+
+            img.paint_at(
+                ui,
+                egui::Rect {
+                    min: cam.translate.to_pos2() + img_min * cam.zoom,
+                    max: cam.translate.to_pos2() + Vec2::from(image.get_max()) * cam.zoom,
+                },
+            );
+
+            // drag_points.push(DragPoint {
+            //     pos: self.translate.to_pos2() + img_min * scale,
+            //     rad: 4.0,
+            //     target: DragTarget::ImageMin(i),
+            //     transform: (self.translate, Vec2::new(scale, scale)),
+            //     original: img_min.into(),
+            // });
+            // drag_points.push(DragPoint {
+            //     pos: self.translate.to_pos2() + Vec2::from(image.get_max()) * scale,
+            //     rad: 4.0,
+            //     target: DragTarget::ImageMax(i),
+            //     transform: (self.translate, Vec2::new(scale, scale)),
+            //     original: img_min.into(),
+            // });
+            draw_point(img_min.to_pos2(), ui.painter(), &cam);
+            draw_point(img_min.to_pos2() + image.size(), ui.painter(), &cam);
+        }
+    }
+
+    fn draw_ui_buttons(&mut self, ui: &mut Ui) {
+        if ui.add(egui::Button::new("Add image")).clicked() {
+            if let Some(path) = rfd::FileDialog::new().pick_file() {
+                self.boat.images.push(PosImage {
+                    path: path.display().to_string(),
+                    origin: (0.0, 0.0),
+                    scale: 100.0,
+                    aspect: 10.0,
+                });
+            }
+        }
+
+        if ui.add(egui::Button::new("New frame after")).clicked() {
+            self.next_click_action = Action::NewFrame;
+        }
+        if ui.add(egui::Button::new("Remove frame")).clicked() {
+            self.next_click_action = Action::RemoveFrame;
+        }
+        if ui.add(egui::Button::new("New point after")).clicked() {
+            self.next_click_action = Action::NewPoint;
+        }
+        if ui.add(egui::Button::new("Remove point")).clicked() {
+            self.next_click_action = Action::RemovePoint;
+        }
+
+        ui.add(egui::DragValue::new(&mut self.boat.total_len));
+    }
 }
+
+fn draw_text(pos: Pos2, text: &str, painter: &Painter, cam: &Cam) {
+    painter.text(
+        pos * cam.zoom + cam.translate,
+        egui::Align2::CENTER_BOTTOM,
+        text,
+        FontId::proportional(15.0),
+        Color32::from_rgb(217, 207, 138),
+    );
+}
+
 impl eframe::App for MyApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         // let a: Rgba = Color32::from_rgb(50, 90, 153).into();
@@ -408,127 +516,46 @@ impl eframe::App for MyApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::from_rgb(41, 84, 122)))
             .show(ctx, |ui| {
+                self.draw_ui_buttons(ui);
+
                 let mut drag_points: Vec<DragPoint> = Vec::new();
 
-                let scale = self.zoom;
+                let mut shapes: Vec<Shape> = Vec::new();
+
                 let n_stations = self.boat.stations.len();
                 let halfway = self.boat.total_len / 2.0;
-                let origin =
-                    Vec2::new(150.0 + self.boat.total_len / 2.0, 50.0) * self.zoom + self.translate;
 
-                for (i, image) in self.boat.images.iter_mut().enumerate() {
-                    let img_min = Vec2::from(image.origin);
-                    let img = egui::Image::new(format!("file://{}", image.path));
+                let origin_bodyplan = Vec2::new(150.0, 50.0);
+                let origin = Vec2::new(150.0 + self.boat.total_len / 2.0, 50.0);
 
-                    // this is horrible
-                    if let Ok(a) = img.source(ctx).load(
-                        ctx,
-                        TextureOptions::LINEAR,
-                        egui::SizeHint::Scale(1.0.into()),
-                    ) {
-                        let size = a.size();
-                        if let Some(size) = size {
-                            image.aspect = size.x / size.y;
-                        }
+                let mut max_waterline = -100000.0;
+                let mut min_waterline = 100000.0;
+
+                for point in self.boat.stations.iter().flat_map(|s| &s.points) {
+                    if point.1 < min_waterline {
+                        min_waterline = point.1;
                     }
-
-                    img.paint_at(
-                        ui,
-                        egui::Rect {
-                            min: self.translate.to_pos2() + img_min * scale,
-                            max: self.translate.to_pos2() + Vec2::from(image.get_max()) * scale,
-                        },
-                    );
-
-                    drag_points.push(DragPoint {
-                        pos: self.translate.to_pos2() + img_min * scale,
-                        rad: 4.0,
-                        target: DragTarget::ImageMin(i),
-                        transform: (self.translate, Vec2::new(scale, scale)),
-                        original: img_min.into(),
-                    });
-                    drag_points.push(DragPoint {
-                        pos: self.translate.to_pos2() + Vec2::from(image.get_max()) * scale,
-                        rad: 4.0,
-                        target: DragTarget::ImageMax(i),
-                        transform: (self.translate, Vec2::new(scale, scale)),
-                        original: img_min.into(),
-                    });
-                    point(self.translate.to_pos2() + img_min * scale, ui.painter());
-                    point(
-                        self.translate.to_pos2() + (img_min + image.size()) * scale,
-                        ui.painter(),
-                    );
-                }
-
-                if ui.add(egui::Button::new("Add image")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new().pick_file() {
-                        self.boat.images.push(PosImage {
-                            path: path.display().to_string(),
-                            origin: (0.0, 0.0),
-                            scale: 100.0,
-                            aspect: 10.0,
-                        });
+                    if point.1 > max_waterline {
+                        max_waterline = point.1;
                     }
                 }
 
-                if ui.add(egui::Button::new("New frame after")).clicked() {
-                    self.next_click_action = Action::NewFrame;
-                }
-                if ui.add(egui::Button::new("Remove frame")).clicked() {
-                    self.next_click_action = Action::RemoveFrame;
-                }
-                if ui.add(egui::Button::new("New point after")).clicked() {
-                    self.next_click_action = Action::NewPoint;
-                }
-                if ui.add(egui::Button::new("Remove point")).clicked() {
-                    self.next_click_action = Action::RemovePoint;
-                }
-
-                ui.add(egui::DragValue::new(&mut self.boat.total_len));
-
-                let painter = ui.painter();
-                let origin_bodyplan = Vec2::new(150.0, 50.0) * self.zoom + self.translate;
-
-                let max_waterline = self
-                    .boat
-                    .stations
-                    .iter()
-                    .map(|s| {
-                        s.points
-                            .iter()
-                            .max_by(|p1, p2| p1.1.total_cmp(&p2.1))
-                            .unwrap()
-                            .1
+                let n_waterlines = 10;
+                let waterlines = (0..n_waterlines)
+                    .map(|i| {
+                        i as f32 * (max_waterline - min_waterline) / (n_waterlines as f32 - 0.99)
+                            + min_waterline
                     })
-                    .max_by(|a, b| a.total_cmp(b))
-                    .unwrap();
-                let min_waterline = self
-                    .boat
-                    .stations
-                    .iter()
-                    .map(|s| {
-                        s.points
-                            .iter()
-                            .min_by(|p1, p2| p1.1.total_cmp(&p2.1))
-                            .unwrap()
-                            .1
-                    })
-                    .min_by(|a, b| a.total_cmp(b))
-                    .unwrap();
-
-                let waterlines = (0..6)
-                    .map(|i| i as f32 * (max_waterline - min_waterline) / 5.01 + min_waterline)
                     .collect::<Vec<_>>();
 
                 // draw waterlines on body plan
                 for waterline in &waterlines {
-                    let a = Pos2::new(origin_bodyplan.x, origin_bodyplan.y + waterline * scale);
+                    let a = Pos2::new(origin_bodyplan.x, origin_bodyplan.y + waterline);
                     let b = Pos2::new(
-                        origin_bodyplan.x + self.boat.total_len * scale,
-                        origin_bodyplan.y + waterline * scale,
+                        origin_bodyplan.x + self.boat.total_len,
+                        origin_bodyplan.y + waterline,
                     );
-                    line_thin((a, b), painter);
+                    line_thin((a, b), &mut shapes);
                 }
 
                 // draw a line in the middle of the stations
@@ -537,46 +564,37 @@ impl eframe::App for MyApp {
                         (origin - Vec2::new(0.0, 1000.0)).to_pos2(),
                         (origin + Vec2::new(0.0, 1000.0)).to_pos2(),
                     ),
-                    painter,
+                    &mut shapes,
                 );
+
                 let middle = n_stations / 2;
                 for (i, station) in self.boat.stations.iter().enumerate() {
                     let side = station.side.to_sign();
-                    let transform = |point: (f32, f32)| {
-                        Pos2::new(point.0 * scale * side, point.1 * scale) + origin
-                    };
-                    painter.text(
-                        transform(station.points[0]),
-                        egui::Align2::CENTER_BOTTOM,
-                        format!("{}", i),
-                        FontId::proportional(15.0),
-                        Color32::from_rgb(217, 207, 138),
-                    );
+                    let transform = |point: (f32, f32)| Pos2::new(point.0 * side, point.1) + origin;
+                    shapes.push(Shape::Text(format!("{}", i), transform(station.points[0])));
                     for (j, (&point1, &point2)) in station
                         .points
                         .iter()
                         .zip(station.points.iter().skip(1))
                         .enumerate()
                     {
-                        line_point((transform(point1), transform(point2)), painter);
+                        line_point((transform(point1), transform(point2)), &mut shapes);
                         drag_points.push(DragPoint {
                             pos: transform(point1),
-                            rad: 4.0,
                             target: DragTarget::Station {
                                 station: i,
                                 index: j,
                             },
-                            transform: (origin, Vec2::new(scale * side, scale)),
+                            transform: (origin, Vec2::new(side, 1.0)),
                             original: point2,
                         });
                         drag_points.push(DragPoint {
                             pos: transform(point2),
-                            rad: 4.0,
                             target: DragTarget::Station {
                                 station: i,
                                 index: j + 1,
                             },
-                            transform: (origin, Vec2::new(scale * side, scale)),
+                            transform: (origin, Vec2::new(side, 1.0)),
                             original: point2,
                         });
                     }
@@ -597,21 +615,21 @@ impl eframe::App for MyApp {
                     let x1 = j as f32 * self.boat.station_spacing();
                     line_point(
                         (
-                            Pos2::new(x0, y0_shear) * scale + origin_bodyplan,
-                            Pos2::new(x1, y1_shear) * scale + origin_bodyplan,
+                            Pos2::new(x0, y0_shear) + origin_bodyplan,
+                            Pos2::new(x1, y1_shear) + origin_bodyplan,
                         ),
-                        painter,
+                        &mut shapes,
                     );
                     line_point(
                         (
-                            Pos2::new(x0, y0_keel) * scale + origin_bodyplan,
-                            Pos2::new(x1, y1_keel) * scale + origin_bodyplan,
+                            Pos2::new(x0, y0_keel) + origin_bodyplan,
+                            Pos2::new(x1, y1_keel) + origin_bodyplan,
                         ),
-                        painter,
+                        &mut shapes,
                     );
                 }
 
-                let origin = Vec2::new(150.0, 250.0) * self.zoom + self.translate;
+                let origin = Vec2::new(150.0, 250.0);
 
                 // for i in 0..self.boat.stations[0].len() - 1 {
                 //     for ((j, station0), (k, station1)) in self
@@ -628,29 +646,23 @@ impl eframe::App for MyApp {
                 //         for side in [-1.0, 1.0] {
                 //             let point1 = Pos2::new(x0, y0 * side) * scale + origin;
                 //             let point2 = Pos2::new(x1, y1 * side) * scale + origin;
-                //             line_point((point1, point2), painter);
+                //             line_point((point1, point2), &mut shapes);
                 //         }
                 //     }
                 // }
 
                 for waterline in waterlines {
-                    let mut points = Vec::new();
+                    // draw a point at each station
                     for (i, station) in self.boat.stations.iter().enumerate() {
                         let x = i as f32 * self.boat.station_spacing();
                         let y = interp_station(&station.points, waterline);
                         if let Some(y) = y {
-                            points.push(Pos2::new(x, y))
+                            point(Pos2::new(x, y) + origin, &mut shapes);
                         }
                     }
-                    for (a, b) in points.iter().zip(points.iter().skip(1)) {
-                        let point1 = *a * scale + origin;
-                        let point2 = *b * scale + origin;
-                        // line_point((point1, point2), painter);
-                        point(point1, painter);
-                        point(point2, painter);
-                    }
 
-                    points.clear();
+                    // interpolate a spline between these points
+                    let mut points = Vec::new();
                     let mut x = 0.0;
                     while x < (self.boat.stations.len() - 1) as f32 {
                         let y = self.interp(x, waterline);
@@ -660,15 +672,16 @@ impl eframe::App for MyApp {
                         x += 0.1;
                     }
 
+                    // draw a line between each two points
                     for (a, b) in points.iter().zip(points.iter().skip(1)) {
-                        let point1 = *a * scale + origin;
-                        let point2 = *b * scale + origin;
-                        line((point1, point2), painter);
+                        let point1 = *a + origin;
+                        let point2 = *b + origin;
+                        line((point1, point2), &mut shapes);
                     }
                 }
 
                 // 3D model, not triangulated
-                let origin = Vec2::new(700.0, 200.0) * self.zoom + self.translate;
+                let origin = Vec2::new(700.0, 200.0);
                 // 3D model, triangulated
                 let mut tris = Vec::new();
                 if self.wireframe {
@@ -720,16 +733,12 @@ impl eframe::App for MyApp {
                             y: b.y,
                             z: b.z,
                         };
-                        let a =
-                            project(rotate_x(rotate_y(a, self.yaw), self.pitch)) * scale + origin;
-                        let b =
-                            project(rotate_x(rotate_y(b, self.yaw), self.pitch)) * scale + origin;
-                        let c =
-                            project(rotate_x(rotate_y(c, self.yaw), self.pitch)) * scale + origin;
-                        let d =
-                            project(rotate_x(rotate_y(d, self.yaw), self.pitch)) * scale + origin;
-                        line_point((a, b), painter);
-                        line_point((c, d), painter);
+                        let a = project(rotate_x(rotate_y(a, self.yaw), self.pitch)) + origin;
+                        let b = project(rotate_x(rotate_y(b, self.yaw), self.pitch)) + origin;
+                        let c = project(rotate_x(rotate_y(c, self.yaw), self.pitch)) + origin;
+                        let d = project(rotate_x(rotate_y(d, self.yaw), self.pitch)) + origin;
+                        line_point((a, b), &mut shapes);
+                        line_point((c, d), &mut shapes);
                     }
                 } else {
                     let total_len =
@@ -815,12 +824,12 @@ impl eframe::App for MyApp {
                     let b = rotate_x(rotate_y(b, self.yaw), self.pitch);
                     let c = rotate_x(rotate_y(c, self.yaw), self.pitch);
                     // if norm2.z > 0.0 {
-                    let a = project(a) * scale + origin;
-                    let b = project(b) * scale + origin;
-                    let c = project(c) * scale + origin;
-                    // line_point((a, b), painter);
-                    // line_point((b, c), painter);
-                    // line_point((c, a), painter);
+                    let a = project(a) + origin;
+                    let b = project(b) + origin;
+                    let c = project(c) + origin;
+                    // line_point((a, b), &mut shapes);
+                    // line_point((b, c), &mut shapes);
+                    // line_point((c, a), &mut shapes);
 
                     let l = mesh.vertices.len() as u32;
                     let light = norm.dot(Pos3::new(0.0, -1.0, 0.0).to_norm());
@@ -845,7 +854,36 @@ impl eframe::App for MyApp {
                     // painter.rect_filled(egui::Rect { min: Pos2::new()), max: () }, corner_radius, fill_color)
                     // }
                 }
-                painter.add(egui::Shape::mesh(mesh));
+                // painter.add(egui::Shape::mesh(mesh));
+
+                egui::SidePanel::left("left")
+                    .resizable(true)
+                    .max_width(1920.0)
+                    .min_width(1920.0 / 2.0)
+                    .show_inside(ui, |ui| {
+                        self.draw_images(ui, ctx, self.cam1);
+                        let cam = &self.cam1;
+                        for shape in &shapes {
+                            match shape {
+                                Shape::Point(pos) => draw_point(*pos, ui.painter(), cam),
+                                Shape::Line(pos) => draw_line(*pos, ui.painter(), cam),
+                                Shape::ThinLine(pos) => draw_line_thin(*pos, ui.painter(), cam),
+                                Shape::Text(text, pos) => draw_text(*pos, text, ui.painter(), cam),
+                            }
+                        }
+                    });
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    self.draw_images(ui, ctx, self.cam2);
+                    let cam = &self.cam1;
+                    for shape in &shapes {
+                        match shape {
+                            Shape::Point(pos) => draw_point(*pos, ui.painter(), cam),
+                            Shape::Line(pos) => draw_line(*pos, ui.painter(), cam),
+                            Shape::ThinLine(pos) => draw_line_thin(*pos, ui.painter(), cam),
+                            Shape::Text(text, pos) => draw_text(*pos, text, ui.painter(), cam),
+                        }
+                    }
+                });
 
                 ui.ctx().request_repaint();
 
@@ -857,10 +895,11 @@ impl eframe::App for MyApp {
                         self.wireframe = !self.wireframe;
                     }
                     let mouse = input.pointer.latest_pos();
+                    let p_rad = 4.0;
                     if input.pointer.button_pressed(egui::PointerButton::Primary) {
                         for p in &mut drag_points {
                             let delta = (mouse.unwrap() - p.pos).length_sq();
-                            if delta <= p.rad * p.rad {
+                            if delta <= p_rad * p_rad {
                                 match self.next_click_action {
                                     Action::None => (),
                                     Action::NewPoint => {
@@ -994,14 +1033,19 @@ impl eframe::App for MyApp {
                                 }
                             }
                         } else {
+                            let cam = if mouse.x < input.screen_rect().width() / 2.0 {
+                                &mut self.cam1
+                            } else {
+                                &mut self.cam2
+                            };
                             if input.pointer.button_down(egui::PointerButton::Primary) {
-                                self.translate += input.pointer.delta();
+                                cam.translate += input.pointer.delta();
                             }
                             if input.pointer.button_down(egui::PointerButton::Secondary) {
                                 self.yaw -= input.pointer.delta().x / 100.0;
                                 self.pitch += input.pointer.delta().y / 100.0;
                             }
-                            self.translate -= mouse.to_vec2();
+                            cam.translate -= mouse.to_vec2();
                             let delta = if input.raw_scroll_delta.y > 0.0 {
                                 1.05
                             } else {
@@ -1011,9 +1055,9 @@ impl eframe::App for MyApp {
                                     1.0
                                 }
                             };
-                            self.zoom *= delta;
-                            self.translate *= delta;
-                            self.translate += mouse.to_vec2();
+                            cam.zoom *= delta;
+                            cam.translate *= delta;
+                            cam.translate += mouse.to_vec2();
                         }
                     }
                 });
