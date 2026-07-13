@@ -1,4 +1,7 @@
-use std::f32::consts::PI;
+use std::{
+    f32::consts::PI,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use eframe::egui::{
     self, Color32, FontId, Painter, Pos2, SidePanel, Stroke, TextureOptions, Ui, Vec2,
@@ -94,6 +97,7 @@ struct MyApp {
     cam2: Cam,
     wireframe: bool,
     next_click_action: Action,
+    last_hash: u64,
 }
 
 enum Action {
@@ -156,6 +160,7 @@ impl Default for MyApp {
             },
             wireframe: true,
             next_click_action: Action::None,
+            last_hash: 0,
         }
     }
 }
@@ -451,14 +456,12 @@ impl MyApp {
 
             // drag_points.push(DragPoint {
             //     pos: self.translate.to_pos2() + img_min * scale,
-            //     rad: 4.0,
             //     target: DragTarget::ImageMin(i),
             //     transform: (self.translate, Vec2::new(scale, scale)),
             //     original: img_min.into(),
             // });
             // drag_points.push(DragPoint {
             //     pos: self.translate.to_pos2() + Vec2::from(image.get_max()) * scale,
-            //     rad: 4.0,
             //     target: DragTarget::ImageMax(i),
             //     transform: (self.translate, Vec2::new(scale, scale)),
             //     original: img_min.into(),
@@ -803,12 +806,12 @@ impl eframe::App for MyApp {
                             // d.y = lerp(&points2, t1.floor(), t1.fract()).y;
 
                             tris.push((a, b, c));
-                            tris.push((b, d, c));
+                            // tris.push((b, d, c));
                             let a = Pos3::new(-a.x, a.y, a.z);
                             let b = Pos3::new(-b.x, b.y, b.z);
                             let c = Pos3::new(-c.x, c.y, c.z);
                             let d = Pos3::new(-d.x, d.y, d.z);
-                            // tris.push((a, b, c));
+                            tris.push((a, b, c));
                             // tris.push((b, d, c));
                         }
                         z += step;
@@ -827,7 +830,7 @@ impl eframe::App for MyApp {
                     let a = project(a) + origin;
                     let b = project(b) + origin;
                     let c = project(c) + origin;
-                    // line_point((a, b), &mut shapes);
+                    line_point((a, b), &mut shapes);
                     // line_point((b, c), &mut shapes);
                     // line_point((c, a), &mut shapes);
 
@@ -854,7 +857,6 @@ impl eframe::App for MyApp {
                     // painter.rect_filled(egui::Rect { min: Pos2::new()), max: () }, corner_radius, fill_color)
                     // }
                 }
-                // painter.add(egui::Shape::mesh(mesh));
 
                 egui::SidePanel::left("left")
                     .resizable(true)
@@ -874,7 +876,7 @@ impl eframe::App for MyApp {
                     });
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     self.draw_images(ui, ctx, self.cam2);
-                    let cam = &self.cam1;
+                    let cam = &self.cam2;
                     for shape in &shapes {
                         match shape {
                             Shape::Point(pos) => draw_point(*pos, ui.painter(), cam),
@@ -883,12 +885,19 @@ impl eframe::App for MyApp {
                             Shape::Text(text, pos) => draw_text(*pos, text, ui.painter(), cam),
                         }
                     }
+                    // ui.painter().add(egui::Shape::mesh(mesh));
                 });
-
                 ui.ctx().request_repaint();
 
                 let serialised = serde_lexpr::to_string(&self.boat).unwrap();
-                std::fs::write("boat.s", serialised).unwrap();
+                let mut hasher = DefaultHasher::new();
+                serialised.hash(&mut hasher);
+                let hash = hasher.finish();
+                if hash != self.last_hash {
+                    std::fs::write("boat.s", serialised).unwrap();
+                    self.last_hash = hash;
+                    println!("done");
+                }
 
                 ui.input(|input| {
                     if input.key_pressed(egui::Key::W) {
@@ -898,7 +907,8 @@ impl eframe::App for MyApp {
                     let p_rad = 4.0;
                     if input.pointer.button_pressed(egui::PointerButton::Primary) {
                         for p in &mut drag_points {
-                            let delta = (mouse.unwrap() - p.pos).length_sq();
+                            let pos = p.pos * self.cam1.zoom + self.cam1.translate;
+                            let delta = (mouse.unwrap() - pos).length_sq();
                             if delta <= p_rad * p_rad {
                                 match self.next_click_action {
                                     Action::None => (),
@@ -1000,8 +1010,11 @@ impl eframe::App for MyApp {
 
                     if let Some(mouse) = mouse {
                         if let Some(p) = self.sel_point {
-                            let c = mouse - p.transform.0;
-                            let un_transformed = (c.x / p.transform.1.x, c.y / p.transform.1.y);
+                            let c = mouse - p.transform.0 * self.cam1.zoom - self.cam1.translate;
+                            let un_transformed = (
+                                c.x / (p.transform.1.x * self.cam1.zoom),
+                                c.y / (p.transform.1.y * self.cam1.zoom),
+                            );
 
                             let original = p.original;
                             match p.target {
