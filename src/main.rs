@@ -62,6 +62,7 @@ struct MyApp {
 struct Pane {
     cam: Cam,
     window_pos: Vec2,
+    window_size: Vec2,
     yaw: f32,
     pitch: f32,
     selected_view: usize,
@@ -88,8 +89,17 @@ impl Pane {
     }
 }
 
+fn load_settings(fname: &str) -> Result<Vec<Pane>, Box<dyn std::error::Error>> {
+    let contents = std::fs::read_to_string(fname)?;
+    Ok(serde_lexpr::from_str(&contents)?)
+}
+
 impl Default for MyApp {
     fn default() -> Self {
+        let panes = match load_settings("settings.s") {
+            Ok(panes) => panes,
+            Err(_) => vec![],
+        };
         let boat = match load_boat("boat.s") {
             Ok(boat) => boat,
             Err(_) => Boat {
@@ -122,16 +132,7 @@ impl Default for MyApp {
         Self {
             boat,
             last_hash: 0,
-            panes: vec![Pane {
-                cam: Cam {
-                    translate: Vec2::ZERO,
-                    zoom: 1.0,
-                },
-                window_pos: Vec2::ZERO,
-                yaw: 0.0,
-                pitch: 0.0,
-                selected_view: 0,
-            }],
+            panes,
         }
     }
 }
@@ -389,6 +390,7 @@ impl MyApp {
                         zoom: 1.0,
                     },
                     window_pos: Vec2::ZERO,
+                    window_size: Vec2::new(480.0, 480.0),
                     yaw: 0.0,
                     pitch: 0.0,
                     selected_view: 0,
@@ -444,18 +446,16 @@ fn get_waterlines(boat: &Boat) -> Vec<f32> {
     waterlines
 }
 
-fn draw_waterlines_bodyplan(boat: &Boat) {
-    let mut shapes = Vec::new();
+fn draw_waterlines_bodyplan(boat: &Boat, shapes: &mut Vec<Shape>) {
     let waterlines = get_waterlines(boat);
     for waterline in &waterlines {
         let a = Pos2::new(0.0, *waterline);
         let b = Pos2::new(boat.total_len, *waterline);
-        line_thin((a, b), &mut shapes);
+        line_thin((a, b), shapes);
     }
 }
 
-fn draw_waterlines_half_breadth(boat: &Boat) {
-    let mut shapes = Vec::new();
+fn draw_waterlines_half_breadth(boat: &Boat, shapes: &mut Vec<Shape>) {
     let waterlines = get_waterlines(boat);
 
     for waterline in waterlines {
@@ -464,7 +464,7 @@ fn draw_waterlines_half_breadth(boat: &Boat) {
             let x = i as f32 * boat.station_spacing();
             let y = interp_station(&station.points, waterline);
             if let Some(y) = y {
-                point(Pos2::new(x, y), &mut shapes);
+                point(Pos2::new(x, y), shapes);
             }
         }
 
@@ -483,30 +483,30 @@ fn draw_waterlines_half_breadth(boat: &Boat) {
         for (a, b) in points.iter().zip(points.iter().skip(1)) {
             let point1 = *a;
             let point2 = *b;
-            line((point1, point2), &mut shapes);
+            line((point1, point2), shapes);
         }
     }
 }
 
-fn draw_bodyplan(boat: &Boat) {
-    let mut shapes = Vec::new();
+fn draw_bodyplan(boat: &Boat, shapes: &mut Vec<Shape>) {
     // draw a line in the middle of the stations
     line_thin(
         (
-            (-Vec2::new(0.0, 1000.0)).to_pos2(),
-            (Vec2::new(0.0, 1000.0)).to_pos2(),
+            (-Vec2::new(0.0, 100.0)).to_pos2(),
+            (Vec2::new(0.0, 100.0)).to_pos2(),
         ),
-        &mut shapes,
+        shapes,
     );
-    draw_waterlines_bodyplan(boat);
-    draw_stations_bodyplan(boat);
+    draw_waterlines_bodyplan(boat, shapes);
+    draw_stations_bodyplan(boat, shapes);
 }
 
-fn draw_stations_bodyplan(boat: &Boat) {
-    let mut shapes = Vec::new();
+fn draw_stations_bodyplan(boat: &Boat, shapes: &mut Vec<Shape>) {
     for (i, station) in boat.stations.iter().enumerate() {
         let side = station.side.to_sign();
-        let transform = |point: (f32, f32)| Pos2::new(point.0 * side, point.1);
+        let transform = |point: (f32, f32)| {
+            Pos2::new(point.0 * side, point.1) + Vec2::new(boat.total_len / 2.0, 0.0)
+        };
         shapes.push(Shape::Text(format!("{}", i), transform(station.points[0])));
         for (j, (&point1, &point2)) in station
             .points
@@ -514,17 +514,16 @@ fn draw_stations_bodyplan(boat: &Boat) {
             .zip(station.points.iter().skip(1))
             .enumerate()
         {
-            line_point((transform(point1), transform(point2)), &mut shapes);
+            line_point((transform(point1), transform(point2)), shapes);
         }
     }
 }
 
-fn draw_profile(boat: &Boat) {
-    draw_sheerline_keel_profile(boat);
+fn draw_profile(boat: &Boat, shapes: &mut Vec<Shape>) {
+    draw_sheerline_keel_profile(boat, shapes);
 }
 
-fn draw_sheerline_keel_profile(boat: &Boat) {
-    let mut shapes = Vec::new();
+fn draw_sheerline_keel_profile(boat: &Boat, shapes: &mut Vec<Shape>) {
     for ((i, station0), (j, station1)) in boat
         .stations
         .iter()
@@ -537,14 +536,22 @@ fn draw_sheerline_keel_profile(boat: &Boat) {
         let y1_keel = station1.points.last().unwrap().1;
         let x0 = i as f32 * boat.station_spacing();
         let x1 = j as f32 * boat.station_spacing();
-        line_point(
-            (Pos2::new(x0, y0_shear), Pos2::new(x1, y1_shear)),
-            &mut shapes,
-        );
-        line_point(
-            (Pos2::new(x0, y0_keel), Pos2::new(x1, y1_keel)),
-            &mut shapes,
-        );
+        line_point((Pos2::new(x0, y0_shear), Pos2::new(x1, y1_shear)), shapes);
+        line_point((Pos2::new(x0, y0_keel), Pos2::new(x1, y1_keel)), shapes);
+    }
+}
+
+// TODO having an origin here is a bad idea. Really I think the origin should be specified when creating
+// the shapes and then they can all be placed in the appropriate places near eachother more easily.
+fn draw_shapes(shapes: &[Shape], mut cam: Cam, origin: Vec2, ui: &mut Ui) {
+    cam.translate += origin;
+    for shape in shapes {
+        match shape {
+            Shape::Point(pos) => draw_point(*pos, ui.painter(), &cam),
+            Shape::Line(pos) => draw_line(*pos, ui.painter(), &cam),
+            Shape::ThinLine(pos) => draw_line_thin(*pos, ui.painter(), &cam),
+            Shape::Text(text, pos) => draw_text(*pos, text, ui.painter(), &cam),
+        }
     }
 }
 
@@ -558,8 +565,6 @@ impl eframe::App for MyApp {
             .frame(egui::Frame::new().fill(Color32::from_rgb(41, 84, 122)))
             .show(ui, |ui| {
                 self.draw_ui_buttons(ui);
-                let mut shapes: Vec<Shape> = Vec::new();
-
                 // for i in 0..self.boat.stations[0].len() - 1 {
                 //     for ((j, station0), (k, station1)) in self
                 //         .boat
@@ -733,9 +738,17 @@ impl eframe::App for MyApp {
                 //         ui.allocate_space(ui.available_size());
                 //     });
 
+                let mut half_breadth_shapes = Vec::new();
+                let mut bodyplan_shapes = Vec::new();
+                let mut profile_shapes = Vec::new();
+                draw_waterlines_half_breadth(&self.boat, &mut half_breadth_shapes);
+                draw_bodyplan(&self.boat, &mut bodyplan_shapes);
+                draw_sheerline_keel_profile(&self.boat, &mut profile_shapes);
+
                 for i in 0..self.panes.len() {
                     let window = egui::Window::new(format!("My Window {}", i))
-                        .default_size([240.0, 240.0])
+                        .default_size(self.panes[i].window_size)
+                        .default_pos(self.panes[i].window_pos.to_pos2())
                         .vscroll(false)
                         .constrain_to(ui.available_rect_before_wrap())
                         .drag_area(egui::WindowDrag::TitleBar)
@@ -743,27 +756,52 @@ impl eframe::App for MyApp {
                             let pane = &mut self.panes[i];
                             pane.draw_toolbar(ui);
 
-                            let mut cam = pane.cam;
-                            cam.translate += pane.window_pos;
-
                             // drawing
                             egui::Frame::new().show(ui, |ui| {
-                                self.draw_images(ui, cam);
-                                for shape in &shapes {
-                                    match shape {
-                                        Shape::Point(pos) => draw_point(*pos, ui.painter(), &cam),
-                                        Shape::Line(pos) => draw_line(*pos, ui.painter(), &cam),
-                                        Shape::ThinLine(pos) => {
-                                            draw_line_thin(*pos, ui.painter(), &cam)
-                                        }
-                                        Shape::Text(text, pos) => {
-                                            draw_text(*pos, text, ui.painter(), &cam)
-                                        }
-                                    }
+                                let selected = self.panes[i].selected_view;
+                                // if selected == 0 {
+                                //     draw_waterlines_half_breadth(&self.boat, &mut shapes);
+                                // }
+                                if selected == 1 {
+                                    let mut images_cam = self.panes[i].cam;
+                                    images_cam.translate += Vec2::new(
+                                        -self.boat.total_len / 2.0 * images_cam.zoom,
+                                        0.0,
+                                    ) + self.panes[i].window_pos;
+                                    self.draw_images(ui, images_cam);
+
+                                    draw_shapes(
+                                        &bodyplan_shapes,
+                                        self.panes[i].cam,
+                                        self.panes[i].window_pos,
+                                        ui,
+                                    );
                                 }
+                                // if selected == 2 {}
+                                // if selected == 3 {
+                                //     draw_sheerline_keel_profile(&self.boat, &mut shapes);
+                                // }
+                                if selected == 4 {
+                                    draw_shapes(
+                                        &bodyplan_shapes,
+                                        self.panes[i].cam,
+                                        self.panes[i].window_pos,
+                                        ui,
+                                    );
+                                    draw_shapes(
+                                        &half_breadth_shapes,
+                                        self.panes[i].cam,
+                                        self.panes[i].window_pos
+                                            + Vec2::new(0.0, 150.0) * self.panes[i].cam.zoom,
+                                        ui,
+                                    );
+                                }
+
+                                // let views = ["Half Breadth", "Body Plan", "3D", "Profile View", "All"];
 
                                 ui.allocate_space(ui.available_size());
                             });
+
                             if !ui.ui_contains_pointer() {
                                 return;
                             }
@@ -801,7 +839,9 @@ impl eframe::App for MyApp {
                         });
                     if let Some(window) = window {
                         let pane = &mut self.panes[i];
-                        pane.window_pos = window.response.interact_rect.min.to_vec2();
+                        let rect = window.response.interact_rect;
+                        pane.window_pos = rect.min.to_vec2();
+                        pane.window_size = rect.size();
                     }
                 }
                 ui.ctx().request_repaint();
@@ -815,7 +855,8 @@ impl eframe::App for MyApp {
                     self.last_hash = hash;
                 }
 
-                // let ser = serde_lexpr::to_string(&self.panes).unwrap();
+                let ser = serde_lexpr::to_string(&self.panes).unwrap();
+                std::fs::write("settings.s", ser).unwrap();
             });
     }
 }
